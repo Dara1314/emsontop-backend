@@ -1,0 +1,19 @@
+{
+  "name": "emsbackend",
+  "version": "1.0.0",
+  "description": "EMS Interview Telegram Proxy Backend Service",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "telegram",
+    "bot",
+    "ems",
+    "backend"
+  ],
+  "author": "Dara",
+  "license": "MIT"
+}
