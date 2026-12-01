@@ -28,16 +28,24 @@ const CHAT_IDS = (process.env.TELEGRAM_CHAT_IDS || '')
 
 async function sendToTelegramChat(chatId, text) {
   const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text,
-      parse_mode: 'Markdown',
-    }),
-  });
-  const data = await res.json();
+  const postMessage = async (useMarkdown) => {
+    const payload = { chat_id: chatId, text };
+    if (useMarkdown) payload.parse_mode = 'Markdown';
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    return { res, data };
+  };
+
+  let { res, data } = await postMessage(true);
+  // Fallback to plain text if Telegram fails to parse Markdown entities (e.g., underscores in names)
+  if ((!res.ok || !data.ok) && String(data?.description || '').toLowerCase().includes('parse entities')) {
+    ({ res, data } = await postMessage(false));
+  }
+
   if (!res.ok || !data.ok) {
     throw new Error(data.description || `Telegram HTTP ${res.status}`);
   }
@@ -56,13 +64,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const urlPath = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
+
   // Health check endpoint
-  if (req.method === 'GET' && (req.url === '/' || req.url === '/health' || req.url === '/api/send-telegram')) {
+  if (req.method === 'GET' && (urlPath === '/' || urlPath === '/health' || urlPath === '/api/send-telegram')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
         status: 'online',
-        service: 'EMS Telegram Proxy Backend',
+        service: 'EMS ONTOP Telegram Proxy Backend',
         botConfigured: Boolean(BOT_TOKEN),
         targetChatsCount: CHAT_IDS.length,
         timestamp: new Date().toISOString(),
@@ -72,7 +82,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Send Telegram endpoint
-  if (req.method === 'POST' && req.url === '/api/send-telegram') {
+  if (req.method === 'POST' && urlPath === '/api/send-telegram') {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
@@ -93,7 +103,11 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        const targets = CHAT_IDS.length > 0 ? CHAT_IDS : [parsed.chatId].filter(Boolean);
+        const parsedChatIds = String(parsed.chatId || '')
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean);
+        const targets = CHAT_IDS.length > 0 ? CHAT_IDS : parsedChatIds;
         if (targets.length === 0) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'No target Telegram chat IDs configured' }));
@@ -120,5 +134,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`EMS Backend Server running on http://localhost:${PORT}`);
+  console.log(`EMS ONTOP Backend Server running on http://localhost:${PORT}`);
 });

@@ -1,3 +1,28 @@
+async function sendToTelegramChat(botToken, chatId, text) {
+  const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+  const postMessage = async (useMarkdown) => {
+    const payload = { chat_id: chatId, text };
+    if (useMarkdown) payload.parse_mode = 'Markdown';
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    return { resp, data };
+  };
+
+  let { resp, data } = await postMessage(true);
+  if ((!resp.ok || !data.ok) && String(data?.description || '').toLowerCase().includes('parse entities')) {
+    ({ resp, data } = await postMessage(false));
+  }
+
+  if (!resp.ok || !data.ok) {
+    throw new Error(data.description || `Telegram HTTP ${resp.status}`);
+  }
+  return data;
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -16,7 +41,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       status: 'online',
-      service: 'EMS Telegram Proxy Serverless Backend',
+      service: 'EMS ONTOP Telegram Proxy Serverless Backend',
       botConfigured: Boolean(BOT_TOKEN),
       targetChatsCount: CHAT_IDS.length,
       timestamp: new Date().toISOString(),
@@ -45,31 +70,18 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Missing message payload' });
     }
 
-    const targets = CHAT_IDS.length > 0 ? CHAT_IDS : [body.chatId].filter(Boolean);
+    const parsedChatIds = String(body.chatId || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const targets = CHAT_IDS.length > 0 ? CHAT_IDS : parsedChatIds;
 
     if (targets.length === 0) {
       return res.status(400).json({ error: 'No target Telegram chat IDs configured' });
     }
 
     const results = await Promise.all(
-      targets.map(async (chatId) => {
-        const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: message,
-            parse_mode: 'Markdown',
-          }),
-        });
-
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.description || `Telegram HTTP ${resp.status}`);
-        }
-        return data;
-      })
+      targets.map((chatId) => sendToTelegramChat(BOT_TOKEN, chatId, message))
     );
 
     return res.status(200).json({ ok: true, deliveredTo: targets, count: results.length });
