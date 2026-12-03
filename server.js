@@ -1,6 +1,11 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  loadQuestions,
+  persistQuestions,
+  resetQuestions,
+} from './questions-store.js';
 
 // Load .env manually without external dependencies
 const envPath = path.resolve(process.cwd(), '.env');
@@ -25,6 +30,28 @@ const CHAT_IDS = (process.env.TELEGRAM_CHAT_IDS || '')
   .split(',')
   .map((id) => id.trim())
   .filter(Boolean);
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(body || '{}'));
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
 
 async function sendToTelegramChat(chatId, text) {
   const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
@@ -55,7 +82,7 @@ async function sendToTelegramChat(chatId, text) {
 const server = http.createServer(async (req, res) => {
   // CORS Configuration
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
@@ -68,69 +95,80 @@ const server = http.createServer(async (req, res) => {
 
   // Health check endpoint
   if (req.method === 'GET' && (urlPath === '/' || urlPath === '/health' || urlPath === '/api/send-telegram')) {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        status: 'online',
-        service: 'EMS ONTOP Telegram Proxy Backend',
-        botConfigured: Boolean(BOT_TOKEN),
-        targetChatsCount: CHAT_IDS.length,
-        timestamp: new Date().toISOString(),
-      })
-    );
-    return;
+    return sendJson(res, 200, {
+      status: 'online',
+      service: 'EMS ONTOP Telegram Proxy Backend',
+      botConfigured: Boolean(BOT_TOKEN),
+      targetChatsCount: CHAT_IDS.length,
+      questionsCount: loadQuestions().length,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // Get shared interview questions
+  if (req.method === 'GET' && urlPath === '/api/questions') {
+    const questions = loadQuestions();
+    return sendJson(res, 200, { ok: true, questions });
+  }
+
+  // Update shared interview questions (supports PUT or POST)
+  if ((req.method === 'PUT' || req.method === 'POST') && urlPath === '/api/questions') {
+    try {
+      const parsed = await readJsonBody(req);
+      if (!Array.isArray(parsed.questions)) {
+        return sendJson(res, 400, { error: 'Expected questions array' });
+      }
+      const saved = persistQuestions(parsed.questions);
+      return sendJson(res, 200, { ok: true, questions: saved });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Failed to update questions' });
+    }
+  }
+
+  // Reset shared interview questions to defaults
+  if (req.method === 'POST' && urlPath === '/api/questions/reset') {
+    try {
+      const defaults = resetQuestions();
+      return sendJson(res, 200, { ok: true, questions: defaults });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message || 'Failed to reset questions' });
+    }
   }
 
   // Send Telegram endpoint
   if (req.method === 'POST' && urlPath === '/api/send-telegram') {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-    });
-    req.on('end', async () => {
-      try {
-        if (!BOT_TOKEN) {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'TELEGRAM_BOT_TOKEN is not configured on server' }));
-          return;
-        }
-
-        const parsed = JSON.parse(body || '{}');
-        const message = parsed.message;
-        if (!message) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Missing message payload' }));
-          return;
-        }
-
-        const parsedChatIds = String(parsed.chatId || '')
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean);
-        const targets = CHAT_IDS.length > 0 ? CHAT_IDS : parsedChatIds;
-        if (targets.length === 0) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'No target Telegram chat IDs configured' }));
-          return;
-        }
-
-        const results = await Promise.all(
-          targets.map((chatId) => sendToTelegramChat(chatId, message))
-        );
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, deliveredTo: targets, count: results.length }));
-      } catch (err) {
-        res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message || 'Failed to dispatch Telegram message' }));
+    try {
+      if (!BOT_TOKEN) {
+        return sendJson(res, 500, { error: 'TELEGRAM_BOT_TOKEN is not configured on server' });
       }
-    });
-    return;
+
+      const parsed = await readJsonBody(req);
+      const message = parsed.message;
+      if (!message) {
+        return sendJson(res, 400, { error: 'Missing message payload' });
+      }
+
+      const parsedChatIds = String(parsed.chatId || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const targets = CHAT_IDS.length > 0 ? CHAT_IDS : parsedChatIds;
+      if (targets.length === 0) {
+        return sendJson(res, 400, { error: 'No target Telegram chat IDs configured' });
+      }
+
+      const results = await Promise.all(
+        targets.map((chatId) => sendToTelegramChat(chatId, message))
+      );
+
+      return sendJson(res, 200, { ok: true, deliveredTo: targets, count: results.length });
+    } catch (err) {
+      return sendJson(res, 502, { error: err.message || 'Failed to dispatch Telegram message' });
+    }
   }
 
   // Fallback 404
-  res.writeHead(404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ error: 'Route not found' }));
+  return sendJson(res, 404, { error: 'Route not found' });
 });
 
 server.listen(PORT, () => {
