@@ -7,6 +7,12 @@ import {
   resetQuestions,
 } from './questions-store.js';
 import {
+  addApplicationRecord,
+  deleteApplicationRecord,
+  loadApplications,
+  updateApplicationRecord,
+} from './applications-store.js';
+import {
   cleanEnv,
   dispatchToTargets,
   parseChatIds,
@@ -58,7 +64,7 @@ function sendJson(res, status, payload) {
 const server = http.createServer(async (req, res) => {
   // CORS Configuration
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
@@ -77,6 +83,7 @@ const server = http.createServer(async (req, res) => {
       botConfigured: Boolean(BOT_TOKEN),
       targetChatsCount: CHAT_IDS.length,
       questionsCount: loadQuestions().length,
+      applicationsCount: loadApplications().length,
       timestamp: new Date().toISOString(),
     });
   }
@@ -108,6 +115,66 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, questions: defaults });
     } catch (err) {
       return sendJson(res, 500, { error: err.message || 'Failed to reset questions' });
+    }
+  }
+
+  // Applications endpoints (GET, POST, PUT/PATCH, DELETE)
+  if (req.method === 'GET' && urlPath === '/api/applications') {
+    return sendJson(res, 200, { ok: true, applications: loadApplications() });
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/applications') {
+    try {
+      const parsed = await readJsonBody(req);
+      if (parsed.action === 'delete' && parsed.id) {
+        const updated = deleteApplicationRecord(parsed.id);
+        return sendJson(res, 200, { ok: true, applications: updated });
+      }
+      const payload = parsed.application || parsed;
+      if (!payload?.nameAndId) {
+        return sendJson(res, 400, { error: 'Missing application payload' });
+      }
+      const record = addApplicationRecord(payload);
+      return sendJson(res, 200, { ok: true, application: record });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Failed to save application' });
+    }
+  }
+
+  if ((req.method === 'PUT' || req.method === 'PATCH') && urlPath.startsWith('/api/applications')) {
+    try {
+      const parsed = await readJsonBody(req);
+      const pathId = urlPath.replace('/api/applications', '').replace(/^\/+/, '');
+      const id = parsed.id || pathId;
+      if (!id) {
+        return sendJson(res, 400, { error: 'Missing application id' });
+      }
+      const patch = parsed.patch || {};
+      if (parsed.status) patch.status = parsed.status;
+      if (parsed.telegramStatus) patch.telegramStatus = parsed.telegramStatus;
+      if (parsed.telegramError !== undefined) patch.telegramError = parsed.telegramError;
+      const { updatedItem } = updateApplicationRecord(id, patch);
+      if (!updatedItem) {
+        return sendJson(res, 404, { error: 'Application not found' });
+      }
+      return sendJson(res, 200, { ok: true, application: updatedItem });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Failed to update application' });
+    }
+  }
+
+  if (req.method === 'DELETE' && urlPath.startsWith('/api/applications')) {
+    try {
+      const pathId = urlPath.replace('/api/applications', '').replace(/^\/+/, '');
+      const parsed = await readJsonBody(req).catch(() => ({}));
+      const id = parsed.id || pathId;
+      if (!id) {
+        return sendJson(res, 400, { error: 'Missing application id' });
+      }
+      const updated = deleteApplicationRecord(id);
+      return sendJson(res, 200, { ok: true, applications: updated });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || 'Failed to delete application' });
     }
   }
 
