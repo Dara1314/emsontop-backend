@@ -6,6 +6,11 @@ import {
   persistQuestions,
   resetQuestions,
 } from './questions-store.js';
+import {
+  cleanEnv,
+  dispatchToTargets,
+  parseChatIds,
+} from './telegram-client.js';
 
 // Load .env manually without external dependencies
 const envPath = path.resolve(process.cwd(), '.env');
@@ -25,11 +30,8 @@ if (fs.existsSync(envPath)) {
 }
 
 const PORT = Number(process.env.PORT || 3001);
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const CHAT_IDS = (process.env.TELEGRAM_CHAT_IDS || '')
-  .split(',')
-  .map((id) => id.trim())
-  .filter(Boolean);
+const BOT_TOKEN = cleanEnv(process.env.TELEGRAM_BOT_TOKEN);
+const CHAT_IDS = parseChatIds(process.env.TELEGRAM_CHAT_IDS);
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -51,32 +53,6 @@ function readJsonBody(req) {
 function sendJson(res, status, payload) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(payload));
-}
-
-async function sendToTelegramChat(chatId, text) {
-  const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
-  const postMessage = async (useMarkdown) => {
-    const payload = { chat_id: chatId, text };
-    if (useMarkdown) payload.parse_mode = 'Markdown';
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    return { res, data };
-  };
-
-  let { res, data } = await postMessage(true);
-  // Fallback to plain text if Telegram fails to parse Markdown entities (e.g., underscores in names)
-  if ((!res.ok || !data.ok) && String(data?.description || '').toLowerCase().includes('parse entities')) {
-    ({ res, data } = await postMessage(false));
-  }
-
-  if (!res.ok || !data.ok) {
-    throw new Error(data.description || `Telegram HTTP ${res.status}`);
-  }
-  return data;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -148,20 +124,14 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Missing message payload' });
       }
 
-      const parsedChatIds = String(parsed.chatId || '')
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean);
+      const parsedChatIds = parseChatIds(parsed.chatId);
       const targets = CHAT_IDS.length > 0 ? CHAT_IDS : parsedChatIds;
       if (targets.length === 0) {
         return sendJson(res, 400, { error: 'No target Telegram chat IDs configured' });
       }
 
-      const results = await Promise.all(
-        targets.map((chatId) => sendToTelegramChat(chatId, message))
-      );
-
-      return sendJson(res, 200, { ok: true, deliveredTo: targets, count: results.length });
+      const result = await dispatchToTargets(BOT_TOKEN, targets, message);
+      return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, 502, { error: err.message || 'Failed to dispatch Telegram message' });
     }
